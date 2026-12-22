@@ -3,13 +3,15 @@
 > LLM-powered multi-source project analysis. Build cross-system knowledge graphs (code + docs + Excel + data lineage), query with evidence-backed answers, drill down from architecture to a single line of code.
 
 ```
-Data Sources → Ingestion Pipeline → ArcadeDB Knowledge Graph → Query Layer → Web UI / MCP
-(GitHub/Excel/   (8 stages, Celery)   (graph + vectors,         (graph-first +     (Angular +
- Word/Email/MD)                       multi-DB env isolation)   vector-supplement)  Cytoscape /
-                                                                LiteLLM gateway)    MCP endpoint)
+Data Sources → Ingestion Pipeline → Knowledge Graph → Query Layer → Web UI / MCP
+(GitHub/Excel/   (8 stages,          (SQLite MVP /       (template-first +   (Angular +
+ Word/Email/MD)  BackgroundTasks)    ArcadeDB prod,      vector-supplement,  Cytoscape /
+                                     ADR-0008/0021)      LiteLLM,            MCP endpoint)
+                                                         ADR-0012/0014)
 ```
 
-**Tech stack:** Python 3.12 · FastAPI · Pydantic · ArcadeDB · Celery/Redis · LiteLLM · tree-sitter · Angular/Cytoscape
+**Tech stack (MVP):** Python 3.12 · FastAPI · Pydantic · SQLite · LiteLLM · tree-sitter — 1 process, 1 file, no extra services
+**Tech stack (生产):** + ArcadeDB · Celery/Redis · Angular/Cytoscape（演进触发见 ADR-0021）
 **Dev prereqs:** `uv`, Python ≥3.12
 **Startup:** TBD (reserved — backend/frontend launch commands added when wired)
 
@@ -22,9 +24,9 @@ src/sinan/
 │   ├── language/  #   tree-sitter 语言包 (TS/Python/Java/C#/SQL — ADR-0007)
 │   ├── framework/ #   框架包 (dbt/Spark 数据血缘 — ADR-0007)
 │   └── source/    #   数据源 ingestor (GitHub/Excel/Word/Email/MD/Txt — ADR-0004)
-├── storage/       # ArcadeDB 仓储层 (ADR-0008) — packs 禁止导入
+├── storage/       # GraphRepository 仓储层 (SQLite MVP / ArcadeDB 生产 — ADR-0008/0021) — packs 禁止导入
 ├── llm/           # LiteLLM 集成 (ADR-0012) — packs 禁止导入
-├── query/         # RAG 混合检索层 (ADR-0014) — packs 禁止导入
+├── query/         # template-first 混合检索层 (ADR-0014) — packs 禁止导入
 └── api/           # FastAPI + MCP (ADR-0013) — packs 禁止导入
 ```
 
@@ -101,6 +103,8 @@ ADR 引用的文件路径/类名/枚举标识符必须与代码同步。
 > 格式: `L{N}: 教训 → 根因 → 防护`。新增按 L{N} 续加。
 
 *（尚无 — 随项目演进积累）*
+
+- **L1: tree-sitter 可复用资产来源** → 假设"同类开源 code-graph 产品(Code-Graph-RAG/FalkorDB CodeGraph)附带可复用的 `.scm` 查询文件",经核查两者均**零 `.scm` 文件**,提取逻辑用 Python 硬编码。→ **防护**: 可复用的 `tags.scm` 来自**官方 tree-sitter grammar 仓库**(`tree-sitter-<lang>/queries/tags.scm`),覆盖符号定义(`@definition.*`)和调用引用(`@reference.call`)两层,约 30-40% 查询可复用;import/decorator/framework pack 无现成来源需自建。已记入 ADR-0010 "Reusable tree-sitter assets" 节。同时修正 ADR-0010 中 FalkorDB CodeGraph 许可证事实错误(实际为 MIT,非 SSPL)。
 
 ## Git 与 PR
 

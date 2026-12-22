@@ -41,21 +41,25 @@ Cost optimizations are pursued within the quality/maintainability constraint, ne
 
 ## Storage
 
-- **ArcadeDB** — The sole storage engine for sinan v1. A multi-model database (Apache 2.0) providing native property graph, vector search, and document storage in a single engine. Chosen for self-hosting simplicity (one service), vectors co-located with graph (RAG-friendly), Apache 2.0 licensing, and multi-database support for environment isolation.
-- **Environment isolation** — DEV/QA/UAT/PROD are isolated as separate ArcadeDB databases (`sinan_dev`, `sinan_qa`, `sinan_uat`, `sinan_prod`) within one instance. Project-level isolation is enforced by scoping queries to a project ID within an environment database. Migration = export/import between databases.
+- **GraphRepository** — The storage abstraction interface (ADR-0008 revised). Defines `save_nodes`, `save_edges`, `traverse`, `vector_search`, etc. Both storage tiers implement it; switching tiers = configuration swap, no business-code change.
+- **SQLite (MVP)** — The storage engine for value validation. A single `*.db` file (zero extra process) storing graph (nodes/edges tables + recursive-CTE traversal), vectors (sqlite-vec or cosine), and metadata. Chosen for maximum startup simplicity. Has scale ceilings (traversal depth >5, write-concurrency, chunk count >50k) — hitting them triggers the ArcadeDB upgrade (ADR-0021).
+- **ArcadeDB (production)** — The production storage engine. A multi-model database (Apache 2.0) providing native property graph, vector search, and document storage in a single engine. Chosen for self-hosting simplicity, vectors co-located with graph (RAG-friendly), Apache 2.0 licensing, and multi-database support for environment isolation. The original comparative analysis (vs. Neo4j/Postgres+AGE/Memgraph/FalkorDB) is preserved in ADR-0008 as the upgrade justification.
+- **Environment isolation** — MVP: each environment (DEV/QA/UAT/PROD) is a separate SQLite file. Production: isolated as separate ArcadeDB composite databases (`sinan_dev`, `sinan_qa`, `sinan_uat`, `sinan_prod`) within one instance. Project-level isolation is enforced by scoping queries to a project ID.
 
 ## LLM Integration
 
 - **LiteLLM** — Universal LLM abstraction layer (MIT-licensed, 100+ providers) used by sinan to call any model (OpenAI, Anthropic, Google, local Ollama, etc.) through one OpenAI-compatible interface. Eliminates vendor lock-in.
-- **Task roles** — sinan assigns LLMs to fixed roles, each independently configurable: `cross_source_association` (ingest), `document_entity_extraction` (ingest), `orchestrator` (query reasoning), `cypher_generator` (NL→Cypher), `embedding` (vectorization).
+- **Task roles** — sinan assigns LLMs to fixed roles, each independently configurable: `cross_source_association` (ingest), `document_entity_extraction` (ingest), `orchestrator` (query reasoning), `cypher_generator` (NL→Cypher, fallback only), `embedding` (vectorization). A role being defined does not mean every query invokes it — under template-first querying, most structural queries call only `orchestrator` + `embedding`.
 - **Two-model split** — Query path uses a separate orchestrator model (strong reasoning) and cypher_generator model (can be cheaper). Enables cost optimization. Adopted from Code-Graph-RAG.
-- **Structured query template fallback** — If cypher generation fails, the system falls back to predefined Cypher patterns (impact analysis, dependency tracing, etc.) instead of freeform NL→Cypher. Ensures graceful degradation with weak models.
+- **Template-first query (revised)** — Structural queries (60–70% of expected traffic) match predefined Cypher templates and execute with parameter fill (0 LLM). LLM Cypher generation is the fallback only when no template matches. Cuts structural-query tokens ~38%, zero quality loss.
+- **LLM efficiency levers** — Six optimizations (ADR-0012 revised): deterministic-first, prompt caching, model tiering, structured output, batched ingest, evidence budget cap (4000 tokens). Combined: ~−40–50% query tokens, ~−60%+ cost, quality preserved (quality lives in the orchestrator synthesis step).
 
 ## Pipeline & Query
 
-- **Ingestion pipeline** — 8-stage background job: Fetch → Parse → Extract → Name-resolve → SQL-inject → Embed → LLM-associate → Persist. Stages 1-6 deterministic; Stage 7 LLM-driven. Each stage independently re-runnable.
-- **Hybrid retrieval** — Query strategy: graph-first (structural questions answered by Cypher traversal) + vector-supplement (semantic questions answered by embedding search + graph expansion). Vectors supplement, never replace, structural search (Sourcegraph lesson).
-- **Progressive disclosure answer** — Three-layer answer structure: graph (relationships) → document sections → code/data slices. Each layer cites provenance. Same structure returned by Web UI and MCP.
+- **Ingestion pipeline** — 8-stage background job: Fetch → Parse → Extract → Name-resolve → SQL-inject → Embed → LLM-associate → Persist. Stages 1-6 deterministic; Stage 7 LLM-driven. Each stage independently re-runnable. Runs via FastAPI BackgroundTasks (MVP) or Celery (production) — stages are pure functions, queue-agnostic.
+- **Hybrid retrieval (template-first)** — Query strategy: template-first (structural questions match predefined Cypher, 0 LLM; unmatched fall back to LLM Cypher generation) + vector-supplement (semantic questions answered by embedding search + graph expansion). Vectors supplement, never replace, structural search (Sourcegraph lesson).
+- **Token budget** — Hard 4000-token cap on orchestrator input (evidence + question); rank-then-truncate beyond it. Prevents tail-case cost explosion without affecting typical-query quality.
+- **Progressive disclosure answer** — Three-layer answer structure: graph (relationships) → document sections → code/data slices. Each layer cites provenance. Emitted as structured JSON (not freeform markdown). Same structure returned by Web UI and MCP.
 
 ## Quality
 
