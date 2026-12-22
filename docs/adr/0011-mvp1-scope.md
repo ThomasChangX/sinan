@@ -1,7 +1,7 @@
 # ADR-0011: MVP-1 Scope
 
-- **Status:** Accepted
-- **Date:** 2026-07-09
+- **Status:** Accepted (revised — storage & env isolation staged per ADR-0008/0021)
+- **Date:** 2026-07-09 (revised 2026-07-10)
 
 ## Context
 
@@ -18,12 +18,12 @@ MVP-1 is positioned as a **generic, extensible framework with Web UI**, not a fe
 - Language pack interface (tree-sitter grammar + `.scm` query files + auto-detection)
 - Framework pack interface (DI/route/lineage detection patterns)
 - Source ingestor interface (per source type)
-- Storage repository interface (ArcadeDB implementation, swappable)
+- Storage repository interface (SQLite implementation for MVP, ArcadeDB for production, swappable via GraphRepository — ADR-0008)
 - Query/RAG layer (graph-first + vector-supplement hybrid)
 - MCP endpoint
 - Web UI (project management, source management, graph browser with drilldown, AI chat)
 - Incremental build (source-level + file-level, manual trigger)
-- Environment isolation (ArcadeDB multi-database: DEV/QA/UAT/PROD)
+- Environment isolation (SQLite files for MVP, ArcadeDB composite databases for production — ADR-0008)
 
 #### Language packs (reference implementations)
 - **TypeScript/TSX** — frontend + Node backend

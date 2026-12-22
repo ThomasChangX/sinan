@@ -66,19 +66,19 @@
 └───────────┬───────────────────────────────────┬─────────────────┘
             │           共享查询层                │
 ┌───────────▼───────────────────────────────────▼─────────────────┐
-│              Query Layer (FastAPI · 混合检索)                     │
-│   图优先(结构化问题 → Cypher 遍历) + 向量辅助(语义模糊匹配)        │
-│   → 全局证据排序 → Orchestrator 合成渐进式答案                    │
+│         Query Layer (FastAPI · template-first 混合检索)           │
+│   模板优先(结构化 → 预设 Cypher, 0 LLM) + 向量辅助(语义模糊)      │
+│   → 全局证据排序(token budget) → Orchestrator 合成渐进式答案      │
 └───────┬───────────────────────────────┬─────────────────────────┘
         │                               │
 ┌───────▼───────────┐       ┌──────────▼──────────────────────────┐
-│  LiteLLM 网关      │       │   ArcadeDB (单一多模型引擎)          │
-│  100+ provider    │       │   属性图 + 向量索引 + 元数据          │
-│  按角色配置模型    │       │   多数据库 (DEV/QA/UAT/PROD 隔离)    │
+│  LiteLLM 网关      │       │   Storage (GraphRepository 抽象)     │
+│  100+ provider    │       │   MVP: SQLite · 生产: ArcadeDB       │
+│  按角色配置模型    │       │   属性图 + 向量 + 元数据 · 环境隔离  │
 └───────────────────┘       └─────────────────────────────────────┘
             ▲
 ┌───────────┴──────────────────────────────────────────────────── ┐
-│   Ingestion Pipeline (Celery · 8 阶段后台任务)                    │
+│   Ingestion Pipeline (BackgroundTasks · 8 阶段后台任务)            │
 │   Fetch → Parse → Extract → NameResolve → SQLInject              │
 │   → Embed → LLM-associate → Persist                              │
 │                                                                   │
@@ -89,6 +89,9 @@
 │   │C# SQL…   │  │…        │  │Word…   │  │ interf.│            │
 │   └──────────┘  └─────────┘  └────────┘  └────────┘            │
 └──────────────────────────────────────────────────────────────────┘
+
+  ┌─ MVP: 1 个 Python 进程 + 1 个 SQLite 文件（无 Redis/Celery/JVM）
+  └─ 生产: + ArcadeDB + Celery/Redis + Web UI（见 ADR-0021 演进触发条件）
 ```
 
 ---
@@ -101,8 +104,8 @@
 
 - Python ≥ 3.12
 - [uv](https://docs.astral.sh/uv/)（包管理）
-- Node.js ≥ 20（前端，待搭建）
-- ArcadeDB（图数据库，待搭建）
+
+> **MVP 启动只需 Python + uv**（SQLite 内嵌，无额外服务）。ArcadeDB / Node.js / Celery 为生产期组件，见 [ADR-0021](docs/adr/0021-mvp-lean-architecture.md) 演进触发条件。
 
 ### 开发环境
 
@@ -134,7 +137,7 @@ uv run pre-commit install --hook-type pre-commit --hook-type pre-push
 | **技术与存储** | [0007](docs/adr/0007-language-and-framework-pack-scope.md) 语言/框架 · [0008](docs/adr/0008-storage-architecture.md) 存储 · [0012](docs/adr/0012-llm-integration-model.md) LLM · [0013](docs/adr/0013-deployment-and-ui-tech-stack.md) 技术栈 |
 | **管线与查询** | [0009](docs/adr/0009-incremental-build.md) 增量构建 · [0014](docs/adr/0014-ingestion-pipeline-and-query-layer.md) 摄取与查询 |
 | **UI 与分析** | [0016](docs/adr/0016-default-web-ui-views.md) 视图 · [0017](docs/adr/0017-findings-and-health-inspection.md) 发现 · [0018](docs/adr/0018-impact-analysis-and-complexity-hotspots.md) 影响分析 · [0019](docs/adr/0019-path-explorer-and-engineering-priorities.md) 路径探索 |
-| **工程治理** | [0015](docs/adr/0015-quality-and-consistency-maintenance.md) 质量 · [0020](docs/adr/0020-governance-and-consistency-system.md) 治理体系 · [0010](docs/adr/0010-reference-implementations-analysis.md) 参考实现 · [0011](docs/adr/0011-mvp1-scope.md) MVP-1 范围 |
+| **工程治理** | [0015](docs/adr/0015-quality-and-consistency-maintenance.md) 质量 · [0020](docs/adr/0020-governance-and-consistency-system.md) 治理体系 · [0021](docs/adr/0021-mvp-lean-architecture.md) MVP 精简架构 · [0022](docs/adr/0022-reusable-assets-and-interface-contracts.md) 可复用资产与接口契约 · [0010](docs/adr/0010-reference-implementations-analysis.md) 参考实现 · [0011](docs/adr/0011-mvp1-scope.md) MVP-1 范围 |
 
 ---
 
@@ -209,22 +212,22 @@ You create an "analysis project," feed it data sources (GitHub repos, Excel repo
 └───────────┬───────────────────────────────────┬─────────────────┘
             │          Shared Query Layer         │
 ┌───────────▼───────────────────────────────────▼─────────────────┐
-│              Query Layer (FastAPI · Hybrid Retrieval)            │
-│   Graph-first (structural → Cypher traversal) +                  │
+│       Query Layer (FastAPI · template-first hybrid retrieval)     │
+│   Template-first (structural → preset Cypher, 0 LLM) +           │
 │   Vector-supplement (semantic fuzzy matching)                    │
-│   → Global evidence ranking → Orchestrator synthesizes           │
-│     progressive-disclosure answer                                │
+│   → Global evidence ranking (token budget) → Orchestrator        │
+│     synthesizes progressive-disclosure answer                    │
 └───────┬───────────────────────────────┬─────────────────────────┘
         │                               │
 ┌───────▼───────────┐       ┌──────────▼──────────────────────────┐
-│  LiteLLM Gateway   │       │   ArcadeDB (single multi-model)     │
-│  100+ providers    │       │   Property graph + vector index     │
-│  Per-role config   │       │   + metadata · Multi-DB             │
-│                    │       │   (DEV/QA/UAT/PROD isolation)       │
+│  LiteLLM Gateway   │       │   Storage (GraphRepository)         │
+│  100+ providers    │       │   MVP: SQLite · Prod: ArcadeDB      │
+│  Per-role config   │       │   Graph + vectors + metadata        │
+│                    │       │   · env isolation                   │
 └───────────────────┘       └─────────────────────────────────────┘
             ▲
 ┌───────────┴──────────────────────────────────────────────────── ┐
-│   Ingestion Pipeline (Celery · 8-stage background job)           │
+│   Ingestion Pipeline (BackgroundTasks · 8-stage background job)   │
 │   Fetch → Parse → Extract → NameResolve → SQLInject              │
 │   → Embed → LLM-associate → Persist                              │
 │                                                                   │
@@ -235,6 +238,9 @@ You create an "analysis project," feed it data sources (GitHub repos, Excel repo
 │   │C# SQL…   │  │…        │  │Word…   │  │ interf.│            │
 │   └──────────┘  └─────────┘  └────────┘  └────────┘            │
 └──────────────────────────────────────────────────────────────────┘
+
+  ┌─ MVP: 1 Python process + 1 SQLite file (no Redis/Celery/JVM)
+  └─ Production: + ArcadeDB + Celery/Redis + Web UI (see ADR-0021 triggers)
 ```
 
 ---
@@ -247,8 +253,8 @@ You create an "analysis project," feed it data sources (GitHub repos, Excel repo
 
 - Python ≥ 3.12
 - [uv](https://docs.astral.sh/uv/) (package manager)
-- Node.js ≥ 20 (frontend, pending scaffold)
-- ArcadeDB (graph database, pending setup)
+
+> **MVP startup needs only Python + uv** (SQLite embedded, no extra services). ArcadeDB / Node.js / Celery are production-tier components — see [ADR-0021](docs/adr/0021-mvp-lean-architecture.md) for upgrade triggers.
 
 ### Development
 
@@ -280,7 +286,7 @@ All architectural decisions are recorded as ADRs ([`docs/adr/`](docs/adr/)):
 | **Tech & Storage** | [0007](docs/adr/0007-language-and-framework-pack-scope.md) Langs/frameworks · [0008](docs/adr/0008-storage-architecture.md) Storage · [0012](docs/adr/0012-llm-integration-model.md) LLM · [0013](docs/adr/0013-deployment-and-ui-tech-stack.md) Tech stack |
 | **Pipeline & Query** | [0009](docs/adr/0009-incremental-build.md) Incremental · [0014](docs/adr/0014-ingestion-pipeline-and-query-layer.md) Ingestion & query |
 | **UI & Analysis** | [0016](docs/adr/0016-default-web-ui-views.md) Views · [0017](docs/adr/0017-findings-and-health-inspection.md) Findings · [0018](docs/adr/0018-impact-analysis-and-complexity-hotspots.md) Impact · [0019](docs/adr/0019-path-explorer-and-engineering-priorities.md) Path explorer |
-| **Engineering** | [0015](docs/adr/0015-quality-and-consistency-maintenance.md) Quality · [0020](docs/adr/0020-governance-and-consistency-system.md) Governance · [0010](docs/adr/0010-reference-implementations-analysis.md) Ref. analysis · [0011](docs/adr/0011-mvp1-scope.md) MVP-1 scope |
+| **Engineering** | [0015](docs/adr/0015-quality-and-consistency-maintenance.md) Quality · [0020](docs/adr/0020-governance-and-consistency-system.md) Governance · [0021](docs/adr/0021-mvp-lean-architecture.md) Lean MVP · [0022](docs/adr/0022-reusable-assets-and-interface-contracts.md) Reusable assets & contracts · [0010](docs/adr/0010-reference-implementations-analysis.md) Ref. analysis · [0011](docs/adr/0011-mvp1-scope.md) MVP-1 scope |
 
 ---
 

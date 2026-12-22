@@ -1,7 +1,7 @@
 # ADR-0010: Reference Implementations Analysis
 
-- **Status:** Accepted
-- **Date:** 2026-07-09
+- **Status:** Accepted (revised — corrected FalkorDB license fact + CG-RAG tree-sitter description + added reuse-source analysis; see L1)
+- **Date:** 2026-07-09 (revised 2026-07-10)
 
 ## Context
 
@@ -24,7 +24,7 @@ The closest open-source project. A CLI tool that parses multi-language codebases
 - **MCP server**: exposes graph query tools to Claude Code / MCP clients
 
 ### Strengths to adopt
-1. **Per-language tree-sitter grammar as submodules** — clean extensibility model. `cgr language add-grammar <name>` auto-detects node types (function/class/module/call) from `tree-sitter.json`. sinan should adopt this auto-detection approach for its language packs.
+1. **Per-language tree-sitter grammar as submodules** — clean extensibility model. Note (revised): CG-RAG auto-detects the **parser binary** for loading, but does **not** ship `.scm` query files or a `tree-sitter.json` for extraction patterns — it hardcodes node-type tuples in Python (`constants.py`/`language_spec.py`) and builds query strings programmatically. The reusable knowledge is *which tree-sitter node types correspond to functions/classes/calls/imports per language* (reference for sinan's pack authors), not portable query files.
 2. **Two-model split (Orchestrator + Cypher)** — separates reasoning from query generation. Allows using a cheap/fast model for Cypher gen and a strong model for reasoning. sinan's MCP/chat layer should consider this split.
 3. **MCP server with well-scoped tools** — `list_projects`, `query_code_graph`, `get_code_snippet`, `semantic_search`, `ask_agent`. Good tool granularity for AI agents. sinan should design similar MCP tools but extend to multi-source.
 4. **Workspace (multi-project) isolation** — `cgr workspace` bundles multiple repos, queries scoped to listed projects. Validates sinan's project-isolation model (ADR-0001).
@@ -34,13 +34,13 @@ The closest open-source project. A CLI tool that parses multi-language codebases
 ### Weaknesses / lessons to avoid
 1. **Incremental update recalculates ALL CALLS edges on every file change** — the README admits this: "recalculates all CALLS relationships on every file change to ensure consistency... may impact performance on very large codebases." This is the naive approach. sinan's ADR-0009 scopes edge re-resolution to changed files only, avoiding this.
 2. **Name-level CALLS edges, not semantic** — same limitation sinan accepts (ADR-0006 §5), but Code-Graph-RAG doesn't surface this honestly to users. sinan must label `resolved: name-based` confidence.
-3. **Small local LLMs produce poor Cypher** — the [gdotv analysis](https://gdotv.com/blog/codebase-rag-knowledge-graph-analysis-part-1/) found llama3.2/codellama "unable to adequately answer" even example questions. Lesson: sinan's Cypher-gen model must be capable (GPT-4 class), or fall back to structured query templates instead of freeform NL→Cypher.
+3. **Small local LLMs produce poor Cypher** — the [gdotv analysis](https://gdotv.com/blog/codebase-rag-knowledge-graph-analysis-part-1/) found llama3.2/codellama "unable to adequately answer" even example questions. Lesson: sinan uses structured query templates as the **default** path for structural queries (0 LLM), and only falls back to LLM Cypher generation when no template matches (ADR-0012 revised). This avoids the small-model-Cypher problem entirely for the majority of queries.
 4. **No documents, no Excel, no data lineage** — single-source (code only). This is sinan's primary differentiation opportunity.
 5. **Memgraph license (BSL 1.1)** — not open source. sinan chose ArcadeDB (Apache 2.0) partly for this reason (ADR-0008).
 6. **Graph schema is code-only** — node types are Project/Package/File/Module/Class/Function/Method/Interface/Enum/Type. No Document, no DataAsset, no Concept. sinan's schema (ADR-0006) is much richer.
 
 ### What sinan borrows
-- Language pack auto-detection from `tree-sitter.json`
+- Language pack auto-detection concept (parser-binary auto-loading; extraction patterns are sinan's own — see Reuse Sources below)
 - Two-model LLM split concept
 - MCP tool granularity
 - Workspace/project isolation
@@ -65,11 +65,11 @@ Vendor (FalkorDB) tool that maps Git repos into a FalkorDB knowledge graph, quer
 4. **"Graph beats vector for code" argument** — FalkorDB argues structured relationships (CALLS/INHERITS/DEPENDS_ON) beat embedding similarity for code questions. sinan's hybrid (graph + vector) takes the best of both: graph for structural, vector for semantic fuzzy search.
 
 ### Weaknesses / lessons to avoid
-1. **Source-available license (SSPL-adjacent)** — not open source. Conflicts with sinan's generic-solution goal.
+1. **~~Source-available license (SSPL-adjacent)~~ — Corrected (L1):** the `FalkorDB/code-graph` tool is **MIT-licensed** and fully open. Only the FalkorDB *database* (`FalkorDB/FalkorDB`) is SSPLv1. The original ADR conflated the two. This correction matters: the code-graph extraction layer (its `TreeSitterAnalyzer` base-class pattern) is a legitimate reference for sinan's pack architecture.
 2. **Single-threaded Redis heritage** — write-heavy concurrent ingestion may bottleneck. ArcadeDB avoids this.
 3. **Graph-only, no vectors initially** — added HNSW vectors later as a bolt-on. sinan designs vectors-in-graph from the start (ADR-0008).
 4. **No multi-model** — graph only. No document/Excel/data support. Same gap as Code-Graph-RAG.
-5. **Vendor lock-in** — tightly coupled to FalkorDB. sinan's storage choice (ArcadeDB) should be abstracted behind a repository interface so the engine is swappable.
+5. **Vendor lock-in** — tightly coupled to FalkorDB. sinan avoids this by abstracting storage behind a `GraphRepository` interface (ADR-0008 revised): SQLite for MVP, ArcadeDB for production, both swappable via configuration.
 
 ### What sinan borrows
 - Graph browser UX pattern (zoom/pan/drill/NL-query)
@@ -108,6 +108,25 @@ Enterprise AI coding assistant built on Sourcegraph's code intelligence platform
 
 ---
 
+## Reusable tree-sitter assets — where to actually find them (added — L1)
+
+A factual correction to a common assumption: **none of the three reference tools above ship reusable `.scm` query files.** CG-RAG and FalkorDB Code-Graph both implement extraction **imperatively in Python** (node-type dicts + manual traversal) with zero `.scm` files. "Copy the tree-sitter queries from Code-Graph-RAG" is not a possible operation — there is nothing to copy.
+
+The genuinely reusable `.scm` assets come from a **different source**: the official tree-sitter grammar repositories. Each `tree-sitter/tree-sitter-<lang>` repo ships a `queries/tags.scm` file (MIT/Apache per grammar) designed for symbol extraction and code navigation:
+
+| `.scm` capture | sinan mapping | Coverage |
+|---|---|---|
+| `@definition.function` / `@definition.class` / `@definition.method` | `CodeSymbol` nodes (ADR-0006 Layer 2) | ~70% reusable (needs sub-typing + FQN adaptation) |
+| `@reference.call` | `calls` edge candidates (Layer 4) | ~50% reusable (coarse — needs name-resolution + confidence) |
+| (import patterns) | `REFERENCES`/import edges (Layer 5) | **0% — not in tags.scm, must be written fresh** |
+| (decorator patterns) | `DECORATOR` nodes (Layer 3) | **0% — must be written fresh** |
+
+Languages with usable `tags.scm`: Python, JavaScript, TypeScript, Java, Go, Rust, C#, PHP, Ruby, Scala (≈10 of sinan's MVP target languages).
+
+**Net reuse assessment:** ~30–40% of tree-sitter *query authoring* is reusable from official grammars (symbol + call layers only). The remaining 60–70% (imports, decorators, framework packs, SQL injection, route/DI detection) has no reusable source. CG-RAG's `language_spec.py` / `constants.py` serve as *reference* for which tree-sitter node-types map to which symbols, but not as portable code. This bounded reuse is recorded as lesson L1.
+
+---
+
 ## Cross-cutting lessons (applied to sinan)
 
 | Lesson | Source | sinan application |
@@ -115,7 +134,7 @@ Enterprise AI coding assistant built on Sourcegraph's code intelligence platform
 | Per-language tree-sitter grammar as swappable packs | CG-RAG | Language pack architecture (ADR-0006/0007) |
 | Two-model LLM split (reason + query-gen) | CG-RAG | MCP/chat layer design |
 | MCP tools with clear granularity | CG-RAG | MCP endpoint design |
-| Use capable LLMs for NL→Cypher, not small local models | CG-RAG weakness, FalkorDB strength | Default to strong models; offer structured templates as fallback |
+| Use capable LLMs for NL→Cypher, not small local models | CG-RAG weakness, FalkorDB strength | Template-first (0 LLM for structural); LLM Cypher only as fallback (ADR-0012 revised) |
 | Graph browser UX (zoom/pan/drill/NL-query) | FalkorDB | Web UI progressive disclosure (#11) |
 | Cypher query templates (impact/dead-code/hubs) | FalkorDB | Reusable query library |
 | Vectors supplement, don't replace, structural search | Sourcegraph | Hybrid: graph-first, vector-supplement |
